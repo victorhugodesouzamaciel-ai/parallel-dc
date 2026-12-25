@@ -67,10 +67,9 @@ jobs:
           grep -q 'ELF 32-bit LSB' audit-output/file.txt
           grep -q 'hard-float ABI' audit-output/elf-c.txt
           grep -q 'Tag_Advanced_SIMD_arch: NEONv1' audit-output/attributes-c.txt
-          # This toolchain's sysroot must not demand a GLIBC newer than the
-          # target's confirmed GLIBC 2.37. Extract the highest GLIBC symbol.
+          # Target Lakka reports GLIBC 2.37. Reject binaries requiring a newer version.
           for f in audit-output/versions-c.txt audit-output/versions-cpp.txt; do
-            max=$(grep -oE 'GLIBC_[0-9]+\\.[0-9]+([.][0-9]+)?' "$f" | sort -Vu | tail -n1 | sed 's/^GLIBC_//')
+            max=$(grep -oE 'GLIBC_[0-9]+\.[0-9]+([.][0-9]+)?' "$f" | sort -Vu | tail -n1 | sed 's/^GLIBC_//')
             test -n "$max"
             if dpkg --compare-versions "$max" gt 2.37; then
               echo "ERROR: $f requires GLIBC $max, newer than target 2.37"

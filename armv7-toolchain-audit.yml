@@ -1,0 +1,90 @@
+name: ARMv7 toolchain audit (RK3229)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Validate ARM hard-float cross-toolchain
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install cross-toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabihf \
+            g++-arm-linux-gnueabihf \
+            binutils-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross \
+            file
+          arm-linux-gnueabihf-gcc --version
+          arm-linux-gnueabihf-g++ --version
+          arm-linux-gnueabihf-as --version
+          arm-linux-gnueabihf-ld --version
+
+      - name: Compile C and C++ ABI probes
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p audit-output
+          cat > audit-output/probe.c <<'SRC'
+          #include <stdio.h>
+          int main(void) { puts("ARMv7 hard-float C probe"); return 0; }
+          SRC
+          cat > audit-output/probe.cpp <<'SRC'
+          #include <iostream>
+          #include <thread>
+          int main() {
+            std::thread worker([] { std::cout << "ARMv7 C++ thread probe\\n"; });
+            worker.join();
+            return 0;
+          }
+          SRC
+          TARGET_FLAGS='-marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard'
+          arm-linux-gnueabihf-gcc $TARGET_FLAGS -O2 -fPIC audit-output/probe.c -o audit-output/probe-c
+          arm-linux-gnueabihf-g++ $TARGET_FLAGS -O2 -fPIC -pthread audit-output/probe.cpp -o audit-output/probe-cpp
+          file audit-output/probe-c audit-output/probe-cpp | tee audit-output/file.txt
+          arm-linux-gnueabihf-readelf -h audit-output/probe-c | tee audit-output/elf-c.txt
+          arm-linux-gnueabihf-readelf -h audit-output/probe-cpp | tee audit-output/elf-cpp.txt
+          arm-linux-gnueabihf-readelf -A audit-output/probe-c | tee audit-output/attributes-c.txt
+          arm-linux-gnueabihf-readelf --version-info audit-output/probe-c | tee audit-output/versions-c.txt
+          arm-linux-gnueabihf-readelf --version-info audit-output/probe-cpp | tee audit-output/versions-cpp.txt
+          arm-linux-gnueabihf-readelf -d audit-output/probe-cpp | tee audit-output/dynamic-cpp.txt
+
+      - name: Enforce ABI and GLIBC ceiling
+        shell: bash
+        run: |
+          set -euxo pipefail
+          grep -q 'ELF 32-bit LSB' audit-output/file.txt
+          grep -q 'hard-float ABI' audit-output/elf-c.txt
+          grep -q 'Tag_Advanced_SIMD_arch: NEONv1' audit-output/attributes-c.txt
+          # This toolchain's sysroot must not demand a GLIBC newer than the
+          # target's confirmed GLIBC 2.37. Extract the highest GLIBC symbol.
+          for f in audit-output/versions-c.txt audit-output/versions-cpp.txt; do
+            max=$(grep -oE 'GLIBC_[0-9]+\\.[0-9]+([.][0-9]+)?' "$f" | sort -Vu | tail -n1 | sed 's/^GLIBC_//')
+            test -n "$max"
+            if dpkg --compare-versions "$max" gt 2.37; then
+              echo "ERROR: $f requires GLIBC $max, newer than target 2.37"
+              exit 1
+            fi
+            echo "$f maximum GLIBC requirement: $max"
+          done
+          grep -q 'NEEDED.*libstdc++' audit-output/dynamic-cpp.txt
+          echo 'ABI and GLIBC ceiling checks passed.' | tee audit-output/RESULT.txt
+
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3229-armv7-toolchain-audit
+          path: audit-output/
+          if-no-files-found: warn

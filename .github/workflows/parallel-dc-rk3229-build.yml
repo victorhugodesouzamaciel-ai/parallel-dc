@@ -1,0 +1,142 @@
+name: Build ParaLLEl-DC for RK3229 (ARMv7)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Cross-compile ARMv7 hard-float GLES2 core
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout RK3229 branch
+        uses: actions/checkout@v4
+        with:
+          ref: rk3229-armv7-lakka
+          submodules: recursive
+
+      - name: Install ARM hard-float toolchain and GLES2 headers
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            gcc-arm-linux-gnueabihf \
+            g++-arm-linux-gnueabihf \
+            binutils-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross \
+            libgles2-mesa-dev:armhf \
+            file \
+            make \
+            pkg-config
+
+      - name: Verify source and compiler
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test -f Makefile
+          test -f Makefile.common
+          test -f core/rec-ARM/rec_arm.c
+          test -f core/rec-ARM/ngen_arm.S
+          arm-linux-gnueabihf-gcc --version
+          arm-linux-gnueabihf-g++ --version
+          git rev-parse HEAD
+          git status --short
+
+      - name: Configure and audit Make variables
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p build-audit
+          make -pn \
+            platform=unix \
+            ARCH=arm \
+            WITH_DYNAREC=arm \
+            FORCE_GLES=1 \
+            HAVE_VULKAN=0 \
+            HAVE_GL2=1 \
+            HAVE_GL3=0 \
+            NO_THREADS=0 \
+            CC=arm-linux-gnueabihf-gcc \
+            CXX=arm-linux-gnueabihf-g++ \
+            CC_AS=arm-linux-gnueabihf-gcc \
+            CFLAGS="-O2 -fPIC -marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard" \
+            ASFLAGS="-fPIC -marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard" \
+            LDFLAGS="-marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard" \
+            > build-audit/make-database.txt
+          grep -E '^(HAVE_VULKAN|HAVE_GL|HAVE_GL2|HAVE_GL3|FORCE_GLES|GLES|WITH_DYNAREC|NO_THREADS|CC_AS) ?[:?+]?=' \
+            build-audit/make-database.txt | tee build-audit/config-vars.txt
+          grep -q '^WITH_DYNAREC = arm$' build-audit/make-database.txt
+          grep -q '^HAVE_VULKAN = 0$' build-audit/make-database.txt
+          grep -q '^NO_THREADS = 0$' build-audit/make-database.txt
+          grep -q 'core/rec-ARM/ngen_arm.S' Makefile.common
+          if grep -q -- '-march=armv7ve' build-audit/make-database.txt; then
+            echo "ERROR: ARMv7ve flag detected in resolved Make variables"
+            exit 1
+          fi
+
+      - name: Build ParaLLEl-DC
+        shell: bash
+        run: |
+          set -euxo pipefail
+          make -j2 \
+            platform=unix \
+            ARCH=arm \
+            WITH_DYNAREC=arm \
+            FORCE_GLES=1 \
+            HAVE_VULKAN=0 \
+            HAVE_GL2=1 \
+            HAVE_GL3=0 \
+            NO_THREADS=0 \
+            CC=arm-linux-gnueabihf-gcc \
+            CXX=arm-linux-gnueabihf-g++ \
+            CC_AS=arm-linux-gnueabihf-gcc \
+            CFLAGS="-O2 -fPIC -marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard" \
+            ASFLAGS="-fPIC -marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard" \
+            LDFLAGS="-marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
+
+      - name: Audit generated core
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          mkdir -p build-audit
+          CORE="parallel_dc_libretro.so"
+          if [ ! -f "$CORE" ]; then
+            echo "BUILD_RESULT=CORE_NOT_CREATED" | tee build-audit/RESULT.txt
+            find . -maxdepth 3 -type f \( -name '*.so' -o -name '*.a' \) -print \
+              | tee build-audit/library-files.txt || true
+            exit 0
+          fi
+
+          echo "BUILD_RESULT=CORE_CREATED" | tee build-audit/RESULT.txt
+          file "$CORE" | tee build-audit/file.txt
+          arm-linux-gnueabihf-readelf -h "$CORE" | tee build-audit/elf-header.txt
+          arm-linux-gnueabihf-readelf -A "$CORE" | tee build-audit/elf-attributes.txt
+          arm-linux-gnueabihf-readelf -d "$CORE" | tee build-audit/dynamic.txt
+          arm-linux-gnueabihf-readelf --version-info "$CORE" \
+            | tee build-audit/version-info.txt
+          arm-linux-gnueabihf-nm -D --undefined-only "$CORE" \
+            | tee build-audit/undefined-symbols.txt || true
+
+          grep -q 'ELF 32-bit' build-audit/file.txt
+          grep -q 'Machine:.*ARM' build-audit/elf-header.txt
+          grep -q 'hard-float ABI' build-audit/elf-header.txt
+          grep -q 'Tag_Advanced_SIMD_arch: NEONv1' build-audit/elf-attributes.txt
+          echo "ELF_ABI_AUDIT=PASSED" | tee -a build-audit/RESULT.txt
+
+      - name: Upload build and audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parallel-dc-rk3229-armv7-build
+          path: |
+            parallel_dc_libretro.so
+            build-audit/
+          if-no-files-found: warn

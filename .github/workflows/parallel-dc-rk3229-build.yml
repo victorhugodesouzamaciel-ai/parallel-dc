@@ -34,12 +34,12 @@ jobs:
           for path in sources_dir.glob("*.sources"):
               original = path.read_text()
               paragraphs = []
-              for paragraph in original.strip().split("\\n\\n"):
+              for paragraph in original.strip().split("\n\n"):
                   if paragraph.strip() and "Types:" in paragraph and "Architectures:" not in paragraph:
-                      paragraph += "\\nArchitectures: amd64"
+                      paragraph += "\nArchitectures: amd64"
                   paragraphs.append(paragraph)
               if paragraphs:
-                  path.write_text("\\n\\n".join(paragraphs) + "\\n")
+                  path.write_text("\n\n".join(paragraphs) + "\n")
 
           legacy = Path("/etc/apt/sources.list")
           if legacy.exists():
@@ -48,7 +48,7 @@ jobs:
                   if line.startswith("deb ") and "[arch=" not in line:
                       line = line.replace("deb ", "deb [arch=amd64] ", 1)
                   lines.append(line)
-              legacy.write_text("\\n".join(lines) + "\\n")
+              legacy.write_text("\n".join(lines) + "\n")
           PY
 
           sudo tee /etc/apt/sources.list.d/armhf-ports.sources >/dev/null <<'EOF'

@@ -19,12 +19,53 @@ jobs:
           ref: rk3229-armv7-lakka
           submodules: recursive
 
-      - name: Install ARM hard-float toolchain and GLES2 headers
+      - name: Configure Ubuntu ARMHF package source
         shell: bash
         run: |
           set -euxo pipefail
           sudo dpkg --add-architecture armhf
+
+          # Keep the runner's native repositories on amd64. Ubuntu's armhf
+          # packages are served from ports.ubuntu.com, not security.ubuntu.com.
+          sudo python3 - <<'PY'
+          from pathlib import Path
+
+          sources_dir = Path("/etc/apt/sources.list.d")
+          for path in sources_dir.glob("*.sources"):
+              original = path.read_text()
+              paragraphs = []
+              for paragraph in original.strip().split("\\n\\n"):
+                  if paragraph.strip() and "Types:" in paragraph and "Architectures:" not in paragraph:
+                      paragraph += "\\nArchitectures: amd64"
+                  paragraphs.append(paragraph)
+              if paragraphs:
+                  path.write_text("\\n\\n".join(paragraphs) + "\\n")
+
+          legacy = Path("/etc/apt/sources.list")
+          if legacy.exists():
+              lines = []
+              for line in legacy.read_text().splitlines():
+                  if line.startswith("deb ") and "[arch=" not in line:
+                      line = line.replace("deb ", "deb [arch=amd64] ", 1)
+                  lines.append(line)
+              legacy.write_text("\\n".join(lines) + "\\n")
+          PY
+
+          sudo tee /etc/apt/sources.list.d/armhf-ports.sources >/dev/null <<'EOF'
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports
+          Suites: jammy jammy-updates jammy-security
+          Components: main universe multiverse restricted
+          Architectures: armhf
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+
           sudo apt-get update
+
+      - name: Install ARM hard-float toolchain and GLES2 headers
+        shell: bash
+        run: |
+          set -euxo pipefail
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             gcc-arm-linux-gnueabihf \
